@@ -6,8 +6,8 @@
 #define NEX_TX 5      // يروح على RX مال الشاشة (الأصفر)
 #define RELAY_PIN 6   // مخرج للريلاي أو LED
 
-const char* WIFI_SSID = "WIFI_NAME";
-const char* WIFI_PASS = "WIFI_PASS";
+const char* WIFI_SSID = "GH";
+const char* WIFI_PASS = "qqqq0000";
 
 HardwareSerial nex(1);
 
