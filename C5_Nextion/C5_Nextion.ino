@@ -6,8 +6,10 @@
 #define NEX_TX 5      // يروح على RX مال الشاشة (الأصفر)
 #define RELAY_PIN 6   // مخرج للريلاي أو LED
 
-const char* WIFI_SSID = "PASS";
-const char* WIFI_PASS = "qqqq0000";HardwareSerialal nex(1);
+const char* WIFI_SSID = "WIFI_NAME";
+const char* WIFI_PASS = "WIFI_PASS";
+
+HardwareSerial nex(1);
 
 // ألوان
 #define C_BLACK  0
@@ -150,5 +152,73 @@ void onTouch(int x, int y) {
       digitalWrite(RELAY_PIN, relayOn ? HIGH : LOW);
       drawRelayBtn();
     }
-    else if (hit(HB[3], x, y)) { dimVal = max(10, dimVal - 20); nexCmd("dim=" + String(dimVal)); }
-    else if (hit(HB[4], x, y)) { dimVal = min(100, dimVal + 20); nexCmd("dim=" + Str
+    else if (hit(HB[3], x, y)) { dimVal -= 20; if (dimVal < 10) dimVal = 10; nexCmd("dim=" + String(dimVal)); }
+    else if (hit(HB[4], x, y)) { dimVal += 20; if (dimVal > 100) dimVal = 100; nexCmd("dim=" + String(dimVal)); }
+    else if (hit(HB[5], x, y)) {
+      txt(5, 96, 310, 22, C_RED, C_BLACK, 0, "Restarting...");
+      delay(300);
+      ESP.restart();
+    }
+  } else {
+    if (hit(LB[0], x, y)) drawHome();
+    else if (hit(LB[1], x, y)) startScan();
+  }
+}
+
+uint8_t buf[16];
+int blen = 0;
+
+void readNex() {
+  while (nex.available()) {
+    uint8_t b = nex.read();
+    if (blen < 16) buf[blen++] = b; else blen = 0;
+
+    if (buf[0] == 0x67) {            // حدث لمس بالإحداثيات
+      if (blen == 9) {
+        if (buf[6] == 0xFF && buf[7] == 0xFF && buf[8] == 0xFF) {
+          int x = (buf[1] << 8) | buf[2];
+          int y = (buf[3] << 8) | buf[4];
+          if (buf[5] == 1 && millis() - lastTouch > 250) {
+            lastTouch = millis();
+            onTouch(x, y);
+          }
+        }
+        blen = 0;
+      }
+    } else if (blen >= 3 && buf[blen - 1] == 0xFF && buf[blen - 2] == 0xFF && buf[blen - 3] == 0xFF) {
+      blen = 0;                      // أي رسالة ثانية نتجاهلها
+    }
+  }
+}
+
+// ---------- التشغيل ----------
+void setup() {
+  Serial.begin(115200);
+  pinMode(RELAY_PIN, OUTPUT);
+  digitalWrite(RELAY_PIN, LOW);
+
+  nex.begin(9600, SERIAL_8N1, NEX_RX, NEX_TX);
+  delay(500);
+  nexCmd("");          // تنظيف أي أمر ناقص
+  nexCmd("bkcmd=0");   // بدون ردود من الشاشة
+  nexCmd("sendxy=1");  // الشاشة ترسل مكان اللمس
+  nexCmd("dim=100");
+
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+
+  drawHome();
+  lastScan = millis() - 27000;   // أول سكان بعد 3 ثواني
+}
+
+void loop() {
+  readNex();
+  checkScan();
+
+  if (page == HOME && millis() - lastStatus > 2000) {
+    lastStatus = millis();
+    drawHomeStatus();
+  }
+
+  if (!scanning && millis() - lastScan > 30000) startScan();
+}
