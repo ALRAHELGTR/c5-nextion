@@ -1,116 +1,154 @@
-// ESP32-C5 (XH-C5E) + Nextion NX3224T024
-// Faisal - لوحة الشبكة: حالة الاتصال + الشبكات القريبة 2.4/5GHz
+// ESP32-C5 (XH-C5E) + Nextion NX3224T024 - لوحة تحكم باللمس
+// Faisal - 3DCRAFT C5 Net Panel
 #include <WiFi.h>
 
-#define NEX_RX 4    // يروح على TX مال الشاشة (الأزرق)
-#define NEX_TX 5    // يروح على RX مال الشاشة (الأصفر)
+#define NEX_RX 4      // يروح على TX مال الشاشة (الأزرق)
+#define NEX_TX 5      // يروح على RX مال الشاشة (الأصفر)
+#define RELAY_PIN 6   // مخرج للريلاي أو LED
 
-const char* WIFI_SSID = "WIFI_NAME";
-const char* WIFI_PASS = "WIFI_PASS";
+const char* WIFI_SSID = "PASS";
+const char* WIFI_PASS = "qqqq0000";HardwareSerialal nex(1);
 
-HardwareSerial nex(1);
-
+// ألوان
+#define C_BLACK  0
 #define C_WHITE  65535
 #define C_GREEN  2016
 #define C_YELLOW 65504
 #define C_RED    63488
-#define C_CYAN   2047
 #define C_ORANGE 64512
+#define C_HEAD   4228
+#define C_BTN    12710
+#define C_ON     1472
+#define C_DANGER 34816
 
+enum Page { HOME, LIST };
+Page page = HOME;
+
+bool relayOn = false;
+int dimVal = 100;
+int scanCount = -1;
+bool scanning = false;
+unsigned long lastScan = 0, lastStatus = 0, lastTouch = 0;
+
+struct Btn { int x, y, w, h; };
+const Btn HB[6] = {
+  {5, 122, 98, 52}, {111, 122, 98, 52}, {217, 122, 98, 52},
+  {5, 180, 98, 52}, {111, 180, 98, 52}, {217, 180, 98, 52}
+};
+const Btn LB[2] = { {5, 188, 150, 46}, {165, 188, 150, 46} };
+
+// ---------- أوامر الشاشة ----------
 void nexCmd(const String &c) {
   nex.print(c);
   nex.write(0xFF); nex.write(0xFF); nex.write(0xFF);
 }
 
-// يكتب سطر على الشاشة بدون ما تحتاج تصميم
-void nexLine(int y, String txt, uint16_t color) {
-  txt.replace("\"", "'");
-  nexCmd("xstr 5," + String(y) + ",310,24,0," + String(color) + ",0,0,1,1,\"" + txt + "\"");
+void txt(int x, int y, int w, int h, uint16_t fg, uint16_t bg, int xc, String s) {
+  s.replace("\"", "'");
+  nexCmd("xstr " + String(x) + "," + String(y) + "," + String(w) + "," + String(h) +
+         ",0," + String(fg) + "," + String(bg) + "," + String(xc) + ",1,1,\"" + s + "\"");
 }
 
-void drawStatus() {
+void btn(const Btn &b, String label, uint16_t bg) {
+  txt(b.x, b.y, b.w, b.h, C_WHITE, bg, 1, label);
+  nexCmd("draw " + String(b.x) + "," + String(b.y) + "," +
+         String(b.x + b.w - 1) + "," + String(b.y + b.h - 1) + "," + String(C_WHITE));
+}
+
+bool hit(const Btn &b, int x, int y) {
+  return x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h;
+}
+
+void header(String t) { txt(0, 0, 320, 26, C_WHITE, C_HEAD, 1, t); }
+
+// ---------- الصفحة الرئيسية ----------
+void drawHomeStatus() {
   bool ok = WiFi.status() == WL_CONNECTED;
-  nexLine(28, ok ? "WiFi: CONNECTED" : "WiFi: NOT CONNECTED", ok ? C_GREEN : C_RED);
-  nexLine(54, "IP: " + (ok ? WiFi.localIP().toString() : String("-")), C_WHITE);
+  txt(5, 30, 310, 22, ok ? C_GREEN : C_RED, C_BLACK, 0, ok ? "WiFi: CONNECTED" : "WiFi: NOT CONNECTED");
+  txt(5, 52, 310, 22, C_WHITE, C_BLACK, 0, "IP: " + (ok ? WiFi.localIP().toString() : String("-")));
+  String r = "RSSI: -";
   if (ok) {
     int ch = WiFi.channel();
-    String band = ch > 14 ? "5G" : "2.4G";
-    nexLine(80, "RSSI: " + String(WiFi.RSSI()) + " dBm  CH" + String(ch) + " " + band, C_WHITE);
-  } else {
-    nexLine(80, "RSSI: -", C_WHITE);
+    r = "RSSI: " + String(WiFi.RSSI()) + " dBm  CH" + String(ch) + (ch > 14 ? " 5G" : " 2.4G");
   }
+  txt(5, 74, 310, 22, C_WHITE, C_BLACK, 0, r);
+  String n = scanning ? "scanning..." : (scanCount < 0 ? "-" : String(scanCount));
+  txt(5, 96, 310, 22, C_YELLOW, C_BLACK, 0, "Nearby: " + n);
 }
 
-void drawScan(int n) {
-  nexLine(106, "Nearby: " + String(n < 0 ? 0 : n) + " networks", C_YELLOW);
-  for (int i = 0; i < 4; i++) {
-    int y = 132 + i * 26;
-    if (i < n) {
-      int ch = WiFi.channel(i);
-      String band = ch > 14 ? "5G  " : "2.4G";
-      String name = WiFi.SSID(i);
-      if (name.length() == 0) name = "(hidden)";
-      if (name.length() > 18) name = name.substring(0, 18);
-      int rssi = WiFi.RSSI(i);
-      uint16_t col = rssi > -60 ? C_GREEN : (rssi > -75 ? C_ORANGE : C_RED);
-      nexLine(y, band + " " + String(rssi) + " " + name, col);
-    } else {
-      nexLine(y, " ", C_WHITE);
-    }
-  }
+void drawRelayBtn() {
+  btn(HB[2], relayOn ? "RELAY ON" : "RELAY OFF", relayOn ? C_ON : C_BTN);
 }
 
-void setup() {
-  Serial.begin(115200);
-  nex.begin(9600, SERIAL_8N1, NEX_RX, NEX_TX);
-  delay(500);
-
-  // اختبار: الشاشة تظلم وترجع تضوي
-  nexCmd("dim=10");
-  delay(700);
-  nexCmd("dim=100");
-
+void drawHome() {
+  page = HOME;
   nexCmd("cls 0");
-  nexLine(2, "3DCRAFT C5 Net Panel", C_CYAN);
-  nexLine(28, "WiFi: connecting...", C_YELLOW);
-
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  header("3DCRAFT C5 Net Panel");
+  drawHomeStatus();
+  btn(HB[0], "NETWORKS", C_BTN);
+  btn(HB[1], "SCAN", C_BTN);
+  drawRelayBtn();
+  btn(HB[3], "DIM -", C_BTN);
+  btn(HB[4], "DIM +", C_BTN);
+  btn(HB[5], "RESTART", C_DANGER);
 }
 
-unsigned long lastStatus = 0;
-unsigned long lastScan = 0;
-bool scanning = false;
-
-void loop() {
-  // حالة الاتصال كل ثانيتين
-  if (millis() - lastStatus > 2000) {
-    lastStatus = millis();
-    drawStatus();
-  }
-
-  // سكان للشبكات القريبة كل 15 ثانية (بالخلفية)
-  if (!scanning && millis() - lastScan > 15000) {
-    WiFi.scanNetworks(true);
-    scanning = true;
-  }
+// ---------- صفحة الشبكات ----------
+void drawList() {
+  page = LIST;
+  nexCmd("cls 0");
+  header("Networks (" + String(scanCount < 0 ? 0 : scanCount) + ")");
   if (scanning) {
-    int n = WiFi.scanComplete();
-    if (n >= 0) {
-      drawScan(n);
-      WiFi.scanDelete();
-      scanning = false;
-      lastScan = millis();
-    } else if (n == WIFI_SCAN_FAILED) {
-      scanning = false;
-      lastScan = millis();
+    txt(5, 40, 310, 24, C_YELLOW, C_BLACK, 0, "Scanning...");
+  } else {
+    for (int i = 0; i < 6; i++) {
+      int y = 30 + i * 26;
+      if (i < scanCount) {
+        int ch = WiFi.channel(i);
+        String band = ch > 14 ? "5G  " : "2.4G";
+        String name = WiFi.SSID(i);
+        if (name.length() == 0) name = "(hidden)";
+        if (name.length() > 16) name = name.substring(0, 16);
+        int rssi = WiFi.RSSI(i);
+        uint16_t col = rssi > -60 ? C_GREEN : (rssi > -75 ? C_ORANGE : C_RED);
+        txt(5, y, 310, 24, col, C_BLACK, 0, band + " " + String(rssi) + " CH" + String(ch) + " " + name);
+      }
     }
   }
+  btn(LB[0], "< BACK", C_BTN);
+  btn(LB[1], "RESCAN", C_BTN);
+}
 
-  // قراءة اللمس من الشاشة
-  while (nex.available()) {
-    byte b = nex.read();
-    Serial.printf("%02X ", b);
-    if (b == 0xFF) Serial.println();
+// ---------- السكان ----------
+void startScan() {
+  if (scanning) return;
+  WiFi.scanDelete();
+  WiFi.scanNetworks(true);
+  scanning = true;
+  if (page == HOME) drawHomeStatus(); else drawList();
+}
+
+void checkScan() {
+  if (!scanning) return;
+  int n = WiFi.scanComplete();
+  if (n >= 0 || n == WIFI_SCAN_FAILED) {
+    scanCount = n < 0 ? 0 : n;
+    scanning = false;
+    lastScan = millis();
+    if (page == HOME) drawHomeStatus(); else drawList();
   }
 }
+
+// ---------- اللمس ----------
+void onTouch(int x, int y) {
+  Serial.printf("Touch x=%d y=%d\n", x, y);
+  if (page == HOME) {
+    if (hit(HB[0], x, y)) drawList();
+    else if (hit(HB[1], x, y)) startScan();
+    else if (hit(HB[2], x, y)) {
+      relayOn = !relayOn;
+      digitalWrite(RELAY_PIN, relayOn ? HIGH : LOW);
+      drawRelayBtn();
+    }
+    else if (hit(HB[3], x, y)) { dimVal = max(10, dimVal - 20); nexCmd("dim=" + String(dimVal)); }
+    else if (hit(HB[4], x, y)) { dimVal = min(100, dimVal + 20); nexCmd("dim=" + Str
